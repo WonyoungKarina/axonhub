@@ -1,7 +1,10 @@
 // Package xurl provides utilities for URL parsing and manipulation.
 package xurl
 
-import "strings"
+import (
+	"encoding/base64"
+	"strings"
+)
 
 // DataURL represents a parsed data URL with its components.
 type DataURL struct {
@@ -48,7 +51,8 @@ func ParseDataURL(url string) *DataURL {
 	isBase64 := false
 
 	for _, part := range headerParts[1:] {
-		if strings.TrimSpace(part) == "base64" {
+		// The base64 token is ASCII case-insensitive (RFC 2397, WHATWG fetch).
+		if isBase64Token(strings.TrimSpace(part)) {
 			isBase64 = true
 			break
 		}
@@ -58,6 +62,52 @@ func ParseDataURL(url string) *DataURL {
 		MediaType: mediaType,
 		Data:      data,
 		IsBase64:  isBase64,
+	}
+}
+
+// Base64Data returns the payload as standard base64. A data URL without the
+// ";base64" token carries percent-encoded bytes (RFC 2397), so those are
+// decoded and re-encoded; providers that take inline base64 would otherwise
+// receive the raw text and reject it or decode it to garbage.
+func (d *DataURL) Base64Data() string {
+	if d.IsBase64 {
+		return d.Data
+	}
+
+	return base64.StdEncoding.EncodeToString(percentDecode(d.Data))
+}
+
+// percentDecode decodes %XX escapes and leaves any malformed escape as-is,
+// matching how browsers decode data URL bodies.
+func percentDecode(s string) []byte {
+	out := make([]byte, 0, len(s))
+
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) && isHex(s[i+1]) && isHex(s[i+2]) {
+			out = append(out, unhex(s[i+1])<<4|unhex(s[i+2]))
+			i += 2
+
+			continue
+		}
+
+		out = append(out, s[i])
+	}
+
+	return out
+}
+
+func isHex(c byte) bool {
+	return ('0' <= c && c <= '9') || ('a' <= c && c <= 'f') || ('A' <= c && c <= 'F')
+}
+
+func unhex(c byte) byte {
+	switch {
+	case '0' <= c && c <= '9':
+		return c - '0'
+	case 'a' <= c && c <= 'f':
+		return c - 'a' + 10
+	default:
+		return c - 'A' + 10
 	}
 }
 
@@ -105,4 +155,26 @@ func BuildDataURL(mediaType string, data string, isBase64 bool) string {
 	}
 
 	return "data:" + mediaType + "," + data
+}
+
+// isBase64Token reports whether s is "base64" under ASCII case folding only,
+// so Unicode lookalikes such as "baſe64" (U+017F) are not accepted.
+func isBase64Token(s string) bool {
+	const token = "base64"
+	if len(s) != len(token) {
+		return false
+	}
+
+	for i := range len(token) {
+		c := s[i]
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+
+		if c != token[i] {
+			return false
+		}
+	}
+
+	return true
 }
